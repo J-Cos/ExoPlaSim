@@ -71,6 +71,23 @@ real            :: rinidmr   = 2.0      ! initial value for dmr(:)
 real            :: rinisoil  = 0.0      ! initial value for dcsoil(:)
 real            :: riniveg   = 0.0      ! initial value for dcveg(:)
 
+! deforestation mask variables
+
+integer         :: ndeforest = 0        ! 0=off, 1=apply deforestation mask
+real, allocatable :: deforest_mask(:)   ! mask array (0=intact, 1=deforested)
+
+! perturbation framework variables
+
+integer         :: nperturb  = 0        ! master switch (0=off, 1=on)
+real            :: frac_harvest_global = 0.0  ! global NPP removal fraction
+real            :: frac_harvest_local  = 0.0  ! local NPP removal in mask
+integer         :: harvest_mode = 1     ! 1=relative (frac of current NPP)
+                                        ! 2=absolute (frac of reference NPP)
+real            :: co2_rate    = 0.0    ! CO2 increase ppmv/year
+real, allocatable :: npp_ref(:)         ! reference NPP for absolute mode
+integer         :: npp_ref_set = 0      ! 0=not yet captured, 1=captured
+real            :: zharvest              ! local harvest amount
+
 ! dynamically calculated land surface parameters
 
 real, allocatable :: dagg(:)     ! above ground growth
@@ -130,7 +147,9 @@ use vegmod
 implicit none
 
 namelist/vegmod_nl/ncveg,forgrow,rinidagg,rinidsc,rinidmr,rinisoil &
-                  ,riniveg
+                  ,riniveg,ndeforest                                 &
+                  ,nperturb,frac_harvest_global,frac_harvest_local   &
+                  ,harvest_mode,co2_rate
 
 if (mypid == NROOT) then 
    open(12,file=vegmod_namelist)
@@ -152,6 +171,37 @@ call mpbcr(rinidsc)
 call mpbcr(rinidmr)
 call mpbcr(rinisoil)
 call mpbcr(riniveg)
+call mpbci(ndeforest)
+call mpbci(nperturb)
+call mpbcr(frac_harvest_global)
+call mpbcr(frac_harvest_local)
+call mpbci(harvest_mode)
+call mpbcr(co2_rate)
+
+! Initialise deforestation mask
+allocate(deforest_mask(NHOR)) ; deforest_mask(:) = 0.0
+if (ndeforest == 1) then
+   block
+      real(4) :: zfull4(NLON*NLAT)  ! Always read as 4-byte float
+      real    :: zfull(NLON*NLAT)
+      zfull4(:) = 0.0
+      zfull(:)  = 0.0
+      if (mypid == NROOT) then
+         write(nud,'("* SIMBA: Reading deforestation mask *")')
+         open(71, file='deforest_mask.bin', form='unformatted', &
+              access='direct', recl=NLON*NLAT*4, status='old', err=888)
+         read(71, rec=1) zfull4(:)
+         close(71)
+         zfull(:) = real(zfull4(:))  ! cast to native precision
+         goto 889
+888      write(nud,'("* SIMBA WARNING: deforest_mask.bin not found *")')
+         ndeforest = 0
+889      continue
+      endif
+      call mpbci(ndeforest)
+      if (ndeforest == 1) call mpscgp(zfull, deforest_mask, 1)
+   end block
+endif
 
 allocate(dagg(NHOR))    ; dagg(:)    = rinidagg ! above ground growth
 allocate(dsc(NHOR))     ; dsc(:)     = rinidsc  ! stomatal conductance
@@ -161,6 +211,7 @@ allocate(dcveg(NHOR))   ; dcveg(:)   = riniveg  ! organic carbon stored in bioma
 allocate(dgrow(NHOR))   ; dgrow(:)   = forgrow  ! biomass growth parameter
 allocate(dlai(NHOR))    ; dlai(:)    = 0.0      ! leaf area index
 allocate(dvsoil(NHOR))  ; dvsoil(:)  = 0.0      ! soil cover
+allocate(npp_ref(NHOR)) ; npp_ref(:) = 0.0      ! reference NPP for absolute harvest
 allocate(dgpp(NHOR))    ; dgpp(:)    = 0.0      ! gross primary production
 allocate(dgppl(NHOR))   ; dgppl(:)   = 0.0      ! light limited GPP
 allocate(dgppw(NHOR))   ; dgppw(:)   = 0.0      ! water limited GPP
@@ -324,6 +375,13 @@ implicit none
 
 ! Initialization and copy of puma fields needed
 
+! CO2 ramp: increase CO2 by co2_rate ppmv at the start of each new year
+if (nperturb == 1 .and. co2_rate /= 0.0) then
+  if (mod(nstep, n_steps_per_year) == 1 .and. nstep > 1) then
+    co2 = co2 + co2_rate
+  endif
+endif
+
 cveg_e = atan(cveg_d) ! forest cover
 cveg_g = atan(-cveg_f)   ! soil cover
 if (co2 .lt. 1.0e-8) then !No CO2 limit
@@ -397,6 +455,34 @@ do jhor = 1 , NHOR
 
     znpp = dgrow(jhor) * 0.5 * zgpp * zglacfree
 
+    ! Capture reference NPP for absolute harvest mode (first year only)
+    if (nperturb == 1 .and. npp_ref_set == 0) then
+       npp_ref(jhor) = max(znpp, npp_ref(jhor))  ! track peak NPP
+    endif
+
+    ! Apply NPP harvesting (perturbation framework)
+    if (nperturb == 1) then
+       zharvest = 0.0
+       ! Global harvest component
+       if (frac_harvest_global > 0.0) then
+          if (harvest_mode == 1) then  ! relative
+             zharvest = frac_harvest_global * znpp
+          else  ! absolute
+             zharvest = frac_harvest_global * npp_ref(jhor)
+          endif
+       endif
+       ! Local harvest component (additive, in masked cells)
+       if (ndeforest == 1 .and. deforest_mask(jhor) > 0.5) then
+          if (harvest_mode == 1) then  ! relative
+             zharvest = zharvest + frac_harvest_local * znpp
+          else  ! absolute
+             zharvest = zharvest + frac_harvest_local * npp_ref(jhor)
+          endif
+       endif
+       zharvest = max(0.0, min(zharvest, znpp))  ! clamp to [0, znpp]
+       znpp = znpp - zharvest
+    endif
+
     ! litterfall [kg C / m2 /s]
     ! tau_veg : initialized to 10 [years] - member of namelist $LANDPAR
 
@@ -406,7 +492,8 @@ do jhor = 1 , NHOR
     ! q10 : set to 2.0 (local constant)
     ! tau_soil : initialized to 42 [years] - member of namelist $LANDPAR
 
-    zres = q10**((dt(jhor,NLEP)-TMELT-10.)/10.) * dcsoil(jhor)/tau_soil
+    zres = q10**(min(20.0, max(-20.0, (dt(jhor,NLEP)-TMELT-10.)/10.))) &
+         * dcsoil(jhor)/tau_soil
 
     ! no growth allocation [kg C / m2 /s]
 
@@ -449,11 +536,29 @@ do jhor = 1 , NHOR
     !vegetation for a given stellar spectrum. It's a toy model, but it's a pretty insightful one, and
     !the vegetation model here is sort of a toy model too.
 
-    dlai(jhor)  = -log(1.0 - zveg)/cveg_k
+    ! Numerically safe bounds against single-precision underflow of exp(-LAI) => zveg=1.0
+    dlai(jhor)  = -log(max(1.e-6, 1.0 - zveg))/cveg_k
     zvz0  = dmr(jhor) * zforest+vz0_min*(1.0-zforest)
     zvalb = valb_min * zveg + valb_max * (1.0 - zveg)
     zwmax = vwmax_max * dvsoil(jhor) + vwmax_min * (1.0 - dvsoil(jhor))
     zvrhs = dsc(jhor) * min(1.0,max(0.0,dwatc(jhor)/(zwmax*vws_crit)))
+
+    ! Biophysical override for total deforestation (100% local harvest)
+    ! Override ALL fields to bare ground values after atan-based derivation
+    if (nperturb == 1 .and. ndeforest == 1                           &
+        .and. deforest_mask(jhor) > 0.5                              &
+        .and. frac_harvest_local >= 1.0) then
+       zveg  = 0.0
+       zforest = 0.0
+       dvsoil(jhor) = 0.0
+       dlai(jhor) = 0.0
+       zvalb = valb_max        ! bare soil albedo (high reflectance)
+       zvz0  = vz0_min         ! bare soil roughness (smooth)
+       zvrhs = 0.0             ! no stomatal conductance
+       zwmax = vwmax_min       ! minimal bucket depth
+       dcveg(jhor) = 0.0       ! zero remaining carbon
+       dcsoil(jhor) = 0.0
+    endif
 
     ! modify albedo and surface conductance due to snow
 
@@ -505,6 +610,13 @@ do jhor = 1 , NHOR
 
   endif ! (dls(jhor) > 0.0 .and. dglac(jhor) < 0.9)
 enddo ! jhor
+
+! Mark reference NPP as captured at the end of the first year
+if (nperturb == 1 .and. npp_ref_set == 0) then
+   if (nstep >= n_steps_per_year) then
+      npp_ref_set = 1
+   endif
+endif
 
 ! Send some arrays to GUI
 

@@ -552,6 +552,7 @@
       real :: aadtd5(NHOR)        = 0.
       real :: aadls(NHOR)         = 0.
       real :: aadz0(NHOR)         = 0.
+      real :: aadrhs(NHOR)        = 0.
       real :: aadalb(NHOR)        = 0.
       real :: aadsalb1(NHOR)        = 0.
       real :: aadsalb2(NHOR)        = 0.

@@ -1,0 +1,56 @@
+# Build artifacts and compiled binaries
+*.x
+*.o
+*.mod
+burn7.x
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Simulation working directories (ephemeral)
+work_*/
+
+# Simulation output (large binary data)
+*_output/
+*_restart/
+burnin_crashed/
+
+# Logs
+*.log
+
+# Editor / OS
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Scratch archives
+archive/
+
+# Generated output images (reproducible from scripts)
+experiments/output/
+experiments/output_100yr/
+experiments/output_t42_100yr/
+scripts/burnin_viz/
+scripts/burnin_t42_viz/
+
+# Loose images and scratch scripts in root
+*.png
+check_divergence.py
+test_namelist/
+test_out/
+test_veg/
+test_veg_crashed/
+
+# ExoPlaSim build state files
+exoplasim/F90_*
+exoplasim/firstrun
+exoplasim/most_compiler
+exoplasim/most_compiler_mpi
+exoplasim/most_debug_options
+exoplasim/most_precision_options*
+exoplasim/most_info.txt
+exoplasim/plasim/bld/
+exoplasim/*.so

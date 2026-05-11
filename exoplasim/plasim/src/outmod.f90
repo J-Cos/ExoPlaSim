@@ -661,6 +661,7 @@
 !       *********************
       
         call writegp(40,dz0,173,0)
+        call writegp(40,drhs,213,0)
       
 !       **********
 !       * albedo *
@@ -692,6 +693,9 @@
       
         aadz0(:) = aadz0(:)/real(naccuout)
         call writegp(40,aadz0,173,0)
+        
+        aadrhs(:) = aadrhs(:)/real(naccuout)
+        call writegp(40,aadrhs,213,0)
       
 !       **********
 !       * albedo *
@@ -2452,6 +2456,7 @@
         aadtd5(:)       = 0.
         aadls(:)        = 0.
         aadz0(:)        = 0.
+        aadrhs(:)       = 0.
         aadalb(:)       = 0.
         aadsalb1(:)     = 0.
         aadsalb2(:)     = 0.
@@ -2572,6 +2577,7 @@
         aadtd5(:)       = aadtd5(:)       + dtd5(:)      
         aadls(:)        = aadls(:)        + dls(:)       
         aadz0(:)        = aadz0(:)        + dz0(:)       
+        aadrhs(:)       = aadrhs(:)       + drhs(:)
         aadalb(:)       = aadalb(:)       + dalb(:)
         aadsalb1(:)     = aadsalb1(:)     + dsalb(1,:)
         aadsalb2(:)     = aadsalb2(:)     + dsalb(2,:)
